@@ -1,42 +1,87 @@
-# React + Vite
+# Roomba
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A small React app that simulates a robot vacuum on a 10×10 grid. The Roomba
+starts at the top-left facing up; each click moves it one cell forward. When it
+reaches an edge, it turns instead of falling off — visually rotating via a CSS
+transform.
 
-Currently, two official plugins are available:
+## Run it
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Requires Node 20+ (Vite 8's bundler won't run on Node 18).
 
-## React Compiler
+```bash
+npm install
+npm run dev      # start the dev server
+npm run build    # production build
+npm run lint     # eslint
+```
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## How it works
 
-## Expanding the ESLint configuration
+The interesting decisions all come down to *which structure absorbs future
+requirements*, and they're made deliberately:
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+### State: one reducer, not two `useState`s
 
+Position and direction are coupled — hitting an edge changes both in a single
+click. Two separate `useState` setters would mean two renders and logic that
+reads one piece of state while updating the other, which is exactly where
+stale-state bugs live. So state is one object driven by a reducer:
 
-"Build a small React app that simulates a Roomba (robot vacuum) on a 10×10 grid. 
-The Roomba starts at a position on the grid and faces a direction. 
-When the user clicks a button (or the Roomba icon), it moves one cell forward in the direction it's facing. When it reaches the edge of the grid, it should turn instead of falling off — use a CSS transform to visually rotate the Roomba when it turns. The grid should be responsive."
+```js
+const [state, dispatch] = useReducer(roombaReducer, {
+  position: { row: 0, col: 0 },
+  direction: 'up',
+});
+```
 
-Idea --- 
-That's it. Deliberately underspecified — that's part of the test. Decisions v1 forces you to make (make them consciously and write them down as if narrating):
+New behaviors (`reset` today; `turn-only`, `move-backward`, `teleport`
+tomorrow) become new reducer cases, not new state threaded through props.
 
-How do you model position and direction? What's the state shape, and does it live in useStates or a reducer? (Think about which one absorbs unknown future requirements better — you know my opinion from the prep guide.)
-- const [position, setPosition] = useState([0,0]) //Grid position [i,j]
-- const [direction, setDirection] = useState("up") // All possible directions : up, down, right, left 
+### Logic: a pure function in `services/`
 
-What's your turn policy at the edge — turn right? Turn until a valid move exists? What happens in a corner? There's no "correct" answer; there is "stated vs. unstated."
-- Turn policy: 
- - when the roomba moves to top left corner, 2 directions : right and down
- - when the roomba moves to bottom right corner, 2 directions : left and up
- - when the roomba moves to bottom left corner, 2 directions : right and up
- - when the roomba moves to top right corner, 2 directions : left and down
- 
-Where does the movement logic live? If it's inline in a component, you can't unit-test it. If it's a pure function — nextState(state, gridSize) — you can test it without rendering anything. 
-- Where does the movement logic live? it lives services
+All movement lives in [`src/services/roomba.js`](src/services/roomba.js) as a
+pure `nextState(state, gridSize)` function — no React, no DOM. It's
+unit-testable without rendering anything. The React layer only dispatches and
+renders.
 
-You know which one Shopify scores.
-CSS transform for rotation, refs where needed, responsive grid (CSS Grid with aspect-ratio is the clean path).
+### Turn policy: deterministic, clockwise
 
+**When the cell ahead is off-grid, turn clockwise (`up → right → down → left`)
+and look again; repeat until the cell ahead is on-grid, then step into it.**
+
+One sentence, exactly one outcome for every state — edges *and* corners. In a
+corner the first clockwise turn may also be blocked, so the "repeat" keeps
+turning (at most 4 tries). The result is a clean clockwise wall-hug:
+
+```
+top edge → right edge → bottom edge → left edge → back to start
+```
+
+Design choice, stated on purpose: a click that hits an edge both **turns and
+moves** in the same click, so the Roomba never wastes a click spinning in
+place. (Turn-now-move-next-click is equally valid — we chose "always advance.")
+
+### Coordinate system (pinned)
+
+- `[0, 0]` is the **top-left** cell.
+- `row` increases **downward**, `col` increases **rightward**.
+- `"up"` means `row - 1`, `"down"` is `row + 1`, `"left"` is `col - 1`,
+  `"right"` is `col + 1`.
+
+### Rendering
+
+Responsive CSS Grid with `aspect-ratio: 1 / 1` (a square that scales to its
+container). Rotation is purely a view concern: the logic layer never knows
+about degrees — the `direction → deg` map lives only in the component and is
+applied via `transform: rotate(...)` with a transition, so a turn reads as a
+rotation rather than a snap.
+
+## Layout
+
+```
+src/
+  services/roomba.js   pure movement logic + reducer (no React)
+  App.jsx              grid UI, wires reducer to the view
+  App.css              responsive grid + Roomba styles
+```
